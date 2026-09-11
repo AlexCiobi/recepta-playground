@@ -29,6 +29,9 @@ type RecognitionEvent = {
 };
 type RecognitionCtor = new () => Recognition;
 
+/** How long a pause ends an utterance. Long enough for a breath, not a sentence. */
+const PAUSE_MS = 1200;
+
 function recognitionCtor(): RecognitionCtor | null {
   if (typeof window === "undefined") return null;
   const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
@@ -64,7 +67,15 @@ export function useSpeech() {
     return () => speechSynthesis.removeEventListener("voiceschanged", pick);
   }, []);
 
-  /** Listen for one utterance. Resolves with the final transcript ("" if nothing). */
+  /**
+   * Listen for one utterance. Resolves with the transcript ("" if nothing).
+   *
+   * Endpointing is done here, not left to the browser. Safari in particular
+   * keeps a phrase as an interim result and marks it final late or never, so
+   * a caller who waits for `isFinal` waits for the rest of the call. Instead:
+   * once something has been heard and then nothing for a beat, recognition
+   * is stopped and the best transcript so far is what was said.
+   */
   const listen = useCallback((onInterim?: (text: string) => void): Promise<string> => {
     const Ctor = recognitionCtor();
     if (!Ctor) return Promise.reject(new Error("unsupported"));
@@ -76,7 +87,28 @@ export function useSpeech() {
       r.interimResults = true;
       r.maxAlternatives = 1;
       let finalText = "";
+      let interimText = "";
       let settled = false;
+      let silence: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = (text: string) => {
+        if (settled) return;
+        settled = true;
+        if (silence) clearTimeout(silence);
+        clearTimeout(ceiling);
+        resolve(text.trim());
+      };
+      const stop = () => {
+        try {
+          r.stop();
+        } catch {}
+        // If onend never comes (it happens), do not wait for it.
+        setTimeout(() => finish(finalText || interimText), 700);
+      };
+      // Nobody talks for a full quarter minute in one breath; if we are still
+      // here the recogniser is stuck, so hand back whatever we have.
+      const ceiling = setTimeout(stop, 15_000);
+
       r.onresult = (e) => {
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -84,24 +116,28 @@ export function useSpeech() {
           if (res.isFinal) finalText += res[0].transcript;
           else interim += res[0].transcript;
         }
-        onInterim?.(finalText || interim);
+        if (interim) interimText = interim;
+        onInterim?.(finalText || interimText);
+        // Speech is happening: (re)arm the pause detector.
+        if (silence) clearTimeout(silence);
+        silence = setTimeout(stop, PAUSE_MS);
       };
       r.onerror = (e) => {
         if (settled) return;
-        settled = true;
         // "no-speech" and "aborted" are silences, not failures.
-        if (e.error === "no-speech" || e.error === "aborted") resolve("");
-        else reject(new Error(e.error));
+        if (e.error === "no-speech" || e.error === "aborted") finish(finalText || interimText);
+        else {
+          settled = true;
+          clearTimeout(ceiling);
+          reject(new Error(e.error));
+        }
       };
-      r.onend = () => {
-        if (settled) return;
-        settled = true;
-        resolve(finalText.trim());
-      };
+      r.onend = () => finish(finalText || interimText);
       try {
         r.start();
       } catch (err) {
         settled = true;
+        clearTimeout(ceiling);
         reject(err);
       }
     });
