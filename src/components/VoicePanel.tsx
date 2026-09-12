@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type Sandbox } from "@/lib/api";
+import { ApiError, streamMessage, type Sandbox } from "@/lib/api";
 import { sessionId } from "@/lib/session";
 import { TOOL_LABEL } from "@/lib/format";
 import { useMicLevel, useSpeech } from "@/lib/useSpeech";
@@ -11,6 +11,37 @@ import Orb, { type OrbMode } from "./Orb";
 type Line = { id: number; who: "you" | "agent"; text: string; tools?: string[] };
 
 let counter = 0;
+
+/** What a receptionist says while she looks something up. Spoken the moment
+ *  the model decides to use a tool, so the wait has a voice. */
+const BRIDGE: Record<string, string> = {
+  find_available_slots: "O clipă, verific agenda.",
+  book_appointment: "Un moment, notez programarea.",
+  cancel_appointment: "Un moment, anulez programarea.",
+  search_knowledge: "O clipă, verific.",
+  escalate_to_human: "O clipă.",
+};
+
+/** Split off complete sentences from a growing buffer; return [ready, rest]. */
+function takeSentences(buffer: string): [string[], string] {
+  const out: string[] = [];
+  let rest = buffer;
+  // A sentence ends at . ! ? or : followed by whitespace, or at a newline.
+  // Numbers like "9:30" and "12.09" keep their punctuation.
+  const re = /[.!?:](?=\s)|\n/g;
+  let m: RegExpExecArray | null;
+  let cut = 0;
+  while ((m = re.exec(buffer))) {
+    const end = m.index + 1;
+    const piece = buffer.slice(cut, end).trim();
+    if (piece.length >= 12) {
+      out.push(piece);
+      cut = end;
+    }
+  }
+  rest = buffer.slice(cut);
+  return [out, rest];
+}
 
 const STATUS: Record<OrbMode, string> = {
   idle: "Apasă pentru a suna",
@@ -80,11 +111,52 @@ export default function VoicePanel({
     async (text: string) => {
       setLines((l) => [...l, { id: counter++, who: "you", text }]);
       setMode("thinking");
+      const agentId = counter++;
+      let shown = "";
+      let buffer = "";
+      let spoken = 0; // utterances started this turn
+      const speaking: Promise<void>[] = [];
+
+      const voice = (sentence: string) => {
+        spoken++;
+        setMode("speaking");
+        speaking.push(speech.speak(sentence, () => { pulse.current++; }, true));
+      };
+      const show = (t: string, tools?: string[]) =>
+        setLines((l) =>
+          l.some((x) => x.id === agentId)
+            ? l.map((x) => (x.id === agentId ? { ...x, text: t, tools: tools ?? x.tools } : x))
+            : [...l, { id: agentId, who: "agent", text: t, tools }],
+        );
+
       try {
-        const r = await api.message(sandboxKey, "voice", sessionId("voice"), text);
+        const r = await streamMessage(sandboxKey, "voice", sessionId("voice"), text, {
+          onDelta: (delta) => {
+            shown += delta;
+            buffer += delta;
+            show(shown);
+            const [ready, rest] = takeSentences(buffer);
+            buffer = rest;
+            ready.forEach(voice);
+          },
+          onTool: (name) => {
+            onActivity();
+            // Anything the model said before the tool call is spoken as is;
+            // if it said nothing, say what a person would.
+            if (buffer.trim()) {
+              voice(buffer.trim());
+              buffer = "";
+            } else if (spoken === 0) {
+              voice(BRIDGE[name] ?? "O clipă.");
+            }
+          },
+        });
+        if (buffer.trim()) voice(buffer.trim());
+        show(r.text || shown, r.tools_used);
         if (r.tools_used.length) onActivity();
         if (!alive.current) return;
-        await say(r.text, r.tools_used);
+        if (spoken === 0) voice(r.text);
+        await Promise.all(speaking);
         return r;
       } catch (e) {
         if (e instanceof ApiError && e.status === 429) {
@@ -98,7 +170,7 @@ export default function VoicePanel({
         await say("Îmi pare rău, am o problemă tehnică. Vă rog să reveniți.");
       }
     },
-    [sandboxKey, onActivity, onLimit, say],
+    [sandboxKey, onActivity, onLimit, say, speech],
   );
 
   const ended = useCallback(() => {

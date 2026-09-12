@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, type Sandbox } from "@/lib/api";
+import { ApiError, streamMessage, type Sandbox } from "@/lib/api";
 import { sessionId } from "@/lib/session";
 import { TOOL_LABEL } from "@/lib/format";
 
@@ -48,8 +48,31 @@ export default function ChatPanel({
     setTurns((t) => [...t, { id: counter++, role: "user", text: clean }]);
     setBusy(true);
     try {
-      const r = await api.message(sandboxKey, "web", sessionId("web"), clean);
-      setTurns((t) => [...t, { id: counter++, role: "agent", text: r.text, tools: r.tools_used, escalated: r.escalated }]);
+      // The reply is typed out as the model writes it — no fake typing effect,
+      // and the diary panel refreshes the moment a tool runs.
+      const agentId = counter++;
+      let shown = "";
+      const tools: string[] = [];
+      const show = (partial: string) =>
+        setTurns((t) =>
+          t.some((x) => x.id === agentId)
+            ? t.map((x) => (x.id === agentId ? { ...x, text: partial } : x))
+            : [...t, { id: agentId, role: "agent", text: partial }],
+        );
+      const r = await streamMessage(sandboxKey, "web", sessionId("web"), clean, {
+        onDelta: (d) => {
+          shown += d;
+          show(shown);
+        },
+        onTool: (name) => {
+          tools.push(name);
+          onActivity();
+        },
+      });
+      setTurns((t) => {
+        const final = { id: agentId, role: "agent" as const, text: r.text, tools: r.tools_used, escalated: r.escalated };
+        return t.some((x) => x.id === agentId) ? t.map((x) => (x.id === agentId ? final : x)) : [...t, final];
+      });
       if (r.tools_used.length) onActivity();
     } catch (e) {
       if (e instanceof ApiError && e.status === 429) return onLimit();
@@ -76,7 +99,7 @@ export default function ChatPanel({
             {t.escalated && <p className="mt-1 px-2 text-xs text-[var(--amber)]">a anunțat un om — patronul primește alertă</p>}
           </div>
         ))}
-        {busy && (
+        {busy && !turns.some((t) => t.role === "agent" && t.text === "") && turns[turns.length - 1]?.role === "user" && (
           <div className="bubble bubble-agent dots" aria-label="Recepționerul scrie">
             <span /><span /><span />
           </div>

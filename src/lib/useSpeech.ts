@@ -31,10 +31,10 @@ type RecognitionEvent = {
 type RecognitionCtor = new () => Recognition;
 
 /** A pause this long after a sentence that reads as finished ends the utterance. */
-const COMPLETE_MS = 2500;
+const COMPLETE_MS = 1200;
 /** …and this long after one that reads as unfinished — "vreau un detartraj și",
  *  "stați să mă gândesc", "ăăă". See `looksUnfinished`. */
-const UNFINISHED_MS = 8000;
+const UNFINISHED_MS = 4000;
 /** Nothing at all heard for this long: hand the turn back as silence. */
 const IDLE_MS = 20_000;
 /** One utterance never runs longer than this. */
@@ -197,12 +197,17 @@ export function useSpeech() {
     recognition.current = null;
   }, []);
 
-  /** Speak, resolving when done. `onBoundary` fires per word where supported. */
+  /**
+   * Speak, resolving when done. `onBoundary` fires per word where supported.
+   * With `queue`, the utterance waits for whatever is already being said —
+   * that is how a streamed reply is spoken sentence by sentence without the
+   * second sentence cutting off the first.
+   */
   const speak = useCallback(
-    (text: string, onBoundary?: () => void): Promise<void> => {
-      if (typeof speechSynthesis === "undefined") return Promise.resolve();
+    (text: string, onBoundary?: () => void, queue = false): Promise<void> => {
+      if (typeof speechSynthesis === "undefined" || !text.trim()) return Promise.resolve();
       return new Promise((resolve) => {
-        speechSynthesis.cancel();
+        if (!queue) speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         utterance.current = u;
         if (voice) u.voice = voice;

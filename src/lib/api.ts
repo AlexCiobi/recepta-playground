@@ -84,6 +84,60 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export type StreamHandlers = {
+  onDelta?: (delta: string) => void;
+  onTool?: (name: string) => void;
+};
+
+/**
+ * POST /playground/{key}/stream and read it as server-sent events. Resolves
+ * with the finished reply; `onDelta` fires as the model writes so the voice
+ * can start on the first sentence.
+ */
+export async function streamMessage(
+  key: string,
+  channel: "web" | "voice",
+  session: string,
+  text: string,
+  handlers: StreamHandlers,
+): Promise<Reply> {
+  const res = await fetch(`${API}/playground/${key}/stream`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ channel, session, text }),
+  });
+  if (!res.ok || !res.body) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {}
+    throw new ApiError(res.status, detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let reply: Reply | null = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const line = frame.split("\n").find((l) => l.startsWith("data:"));
+      if (!line) continue;
+      const ev = JSON.parse(line.slice(5));
+      if (typeof ev.delta === "string") handlers.onDelta?.(ev.delta);
+      else if (typeof ev.tool === "string") handlers.onTool?.(ev.tool);
+      else if (ev.done) reply = { text: ev.text, escalated: ev.escalated, tools_used: ev.tools_used };
+    }
+  }
+  if (!reply) throw new ApiError(502, "Răspunsul s-a întrerupt. Reîncearcă.");
+  return reply;
+}
+
 export const api = {
   health: () => call<{ status: string }>("/health"),
   templates: () => call<{ templates: Template[] }>("/playground/templates"),

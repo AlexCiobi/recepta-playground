@@ -57,9 +57,12 @@ export default function Demo() {
   useEffect(() => {
     if (!key) return;
     refresh();
+    // Every three seconds is also what keeps the free-plan API awake for as
+    // long as somebody has the demo open.
     const t = setInterval(refresh, 3000);
     return () => clearInterval(t);
   }, [key, refresh]);
+
 
   function onLimit() {
     setExhausted(true);
