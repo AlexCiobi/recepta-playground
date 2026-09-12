@@ -29,8 +29,13 @@ type RecognitionEvent = {
 };
 type RecognitionCtor = new () => Recognition;
 
-/** How long a pause ends an utterance. Long enough for a breath, not a sentence. */
-const PAUSE_MS = 1200;
+/** A pause this long after speech ends the utterance. Deliberately generous:
+ *  people stop to think mid-request, and being cut off is worse than waiting. */
+const PAUSE_MS = 6000;
+/** Nothing at all heard for this long: hand the turn back as silence. */
+const IDLE_MS = 20_000;
+/** One utterance never runs longer than this. */
+const MAX_UTTERANCE_MS = 60_000;
 
 function recognitionCtor(): RecognitionCtor | null {
   if (typeof window === "undefined") return null;
@@ -43,6 +48,8 @@ export function useSpeech() {
   const [voice, setVoice] = useState<SpeechSynthesisVoice | null>(null);
   const [voiceIsRomanian, setVoiceIsRomanian] = useState(true);
   const recognition = useRef<Recognition | null>(null);
+  /** Ends the current `listen` from outside, e.g. on hang-up. */
+  const cancelListen = useRef<(() => void) | null>(null);
   const utterance = useRef<SpeechSynthesisUtterance | null>(null);
 
   useEffect(() => {
@@ -70,80 +77,115 @@ export function useSpeech() {
   /**
    * Listen for one utterance. Resolves with the transcript ("" if nothing).
    *
-   * Endpointing is done here, not left to the browser. Safari in particular
-   * keeps a phrase as an interim result and marks it final late or never, so
-   * a caller who waits for `isFinal` waits for the rest of the call. Instead:
-   * once something has been heard and then nothing for a beat, recognition
-   * is stopped and the best transcript so far is what was said.
+   * Endpointing is done here, not left to the browser. Browsers stop
+   * recognising at the first short silence — mid-sentence, for anyone who
+   * pauses to think — and Safari marks a phrase final late or never. So:
+   * recognition runs continuously, everything heard is accumulated, and only
+   * a real pause (`PAUSE_MS`) after speech ends the utterance. If the browser
+   * gives up early anyway, a fresh recogniser is started and the text kept.
    */
   const listen = useCallback((onInterim?: (text: string) => void): Promise<string> => {
     const Ctor = recognitionCtor();
     if (!Ctor) return Promise.reject(new Error("unsupported"));
     return new Promise((resolve, reject) => {
-      const r = new Ctor();
-      recognition.current = r;
-      r.lang = "ro-RO";
-      r.continuous = false;
-      r.interimResults = true;
-      r.maxAlternatives = 1;
       let finalText = "";
       let interimText = "";
       let settled = false;
+      let stopping = false;
       let silence: ReturnType<typeof setTimeout> | null = null;
+      let idle: ReturnType<typeof setTimeout> | null = null;
+
+      const heard = () => (finalText + (interimText ? " " + interimText : "")).replace(/\s+/g, " ").trim();
 
       const finish = (text: string) => {
         if (settled) return;
         settled = true;
+        stopping = true;
         if (silence) clearTimeout(silence);
+        if (idle) clearTimeout(idle);
         clearTimeout(ceiling);
+        try {
+          recognition.current?.abort();
+        } catch {}
+        recognition.current = null;
         resolve(text.trim());
       };
-      const stop = () => {
-        try {
-          r.stop();
-        } catch {}
-        // If onend never comes (it happens), do not wait for it.
-        setTimeout(() => finish(finalText || interimText), 700);
-      };
-      // Nobody talks for a full quarter minute in one breath; if we are still
-      // here the recogniser is stuck, so hand back whatever we have.
-      const ceiling = setTimeout(stop, 15_000);
+      const endUtterance = () => finish(heard());
+      // Hanging up must end this promise too, or the restart-on-end logic
+      // would bring the microphone straight back.
+      cancelListen.current = () => finish("");
 
-      r.onresult = (e) => {
-        let interim = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const res = e.results[i];
-          if (res.isFinal) finalText += res[0].transcript;
-          else interim += res[0].transcript;
-        }
-        if (interim) interimText = interim;
-        onInterim?.(finalText || interimText);
-        // Speech is happening: (re)arm the pause detector.
-        if (silence) clearTimeout(silence);
-        silence = setTimeout(stop, PAUSE_MS);
-      };
-      r.onerror = (e) => {
-        if (settled) return;
-        // "no-speech" and "aborted" are silences, not failures.
-        if (e.error === "no-speech" || e.error === "aborted") finish(finalText || interimText);
-        else {
-          settled = true;
-          clearTimeout(ceiling);
-          reject(new Error(e.error));
-        }
-      };
-      r.onend = () => finish(finalText || interimText);
-      try {
+      // Nobody talks for this long in one breath; the recogniser is stuck.
+      const ceiling = setTimeout(endUtterance, MAX_UTTERANCE_MS);
+      // Nothing at all said for a while: give the turn back (as silence).
+      idle = setTimeout(() => {
+        if (!heard()) finish("");
+      }, IDLE_MS);
+
+      const begin = () => {
+        const r = new Ctor();
+        recognition.current = r;
+        r.lang = "ro-RO";
+        r.continuous = true;
+        r.interimResults = true;
+        r.maxAlternatives = 1;
+
+        r.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            const res = e.results[i];
+            if (res.isFinal) {
+              finalText = (finalText + " " + res[0].transcript).trim();
+            } else interim += res[0].transcript;
+          }
+          interimText = interim;
+          onInterim?.(heard());
+          // Speech is happening: (re)arm the pause detector.
+          if (silence) clearTimeout(silence);
+          silence = setTimeout(endUtterance, PAUSE_MS);
+        };
+        r.onerror = (e) => {
+          if (settled || stopping) return;
+          // "no-speech" and "aborted" are silences, not failures; the browser
+          // may fire them and end — onend restarts us.
+          if (e.error !== "no-speech" && e.error !== "aborted") {
+            settled = true;
+            clearTimeout(ceiling);
+            if (idle) clearTimeout(idle);
+            reject(new Error(e.error));
+          }
+        };
+        r.onend = () => {
+          if (settled || stopping) return;
+          // The browser stopped on its own, before the pause we asked for.
+          // Interim text is lost with the old recogniser; keep what was final.
+          if (interimText && !finalText.endsWith(interimText)) {
+            finalText = (finalText + " " + interimText).trim();
+            interimText = "";
+          }
+          try {
+            begin();
+          } catch {
+            endUtterance();
+          }
+        };
         r.start();
+      };
+
+      try {
+        begin();
       } catch (err) {
         settled = true;
         clearTimeout(ceiling);
+        if (idle) clearTimeout(idle);
         reject(err);
       }
     });
   }, []);
 
   const stopListening = useCallback(() => {
+    cancelListen.current?.();
+    cancelListen.current = null;
     try {
       recognition.current?.abort();
     } catch {}
