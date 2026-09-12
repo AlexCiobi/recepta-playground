@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { looksUnfinished } from "./endpointing";
 
 /**
  * Browser speech, both directions, with no vendor behind it.
@@ -29,9 +30,11 @@ type RecognitionEvent = {
 };
 type RecognitionCtor = new () => Recognition;
 
-/** A pause this long after speech ends the utterance. Deliberately generous:
- *  people stop to think mid-request, and being cut off is worse than waiting. */
-const PAUSE_MS = 6000;
+/** A pause this long after a sentence that reads as finished ends the utterance. */
+const COMPLETE_MS = 2500;
+/** …and this long after one that reads as unfinished — "vreau un detartraj și",
+ *  "stați să mă gândesc", "ăăă". See `looksUnfinished`. */
+const UNFINISHED_MS = 8000;
 /** Nothing at all heard for this long: hand the turn back as silence. */
 const IDLE_MS = 20_000;
 /** One utterance never runs longer than this. */
@@ -139,10 +142,12 @@ export function useSpeech() {
             } else interim += res[0].transcript;
           }
           interimText = interim;
-          onInterim?.(heard());
-          // Speech is happening: (re)arm the pause detector.
+          const soFar = heard();
+          onInterim?.(soFar);
+          // Speech is happening: (re)arm the pause detector, with a longer
+          // fuse when the words say the caller is not done.
           if (silence) clearTimeout(silence);
-          silence = setTimeout(endUtterance, PAUSE_MS);
+          silence = setTimeout(endUtterance, looksUnfinished(soFar) ? UNFINISHED_MS : COMPLETE_MS);
         };
         r.onerror = (e) => {
           if (settled || stopping) return;

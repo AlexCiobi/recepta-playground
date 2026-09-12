@@ -5,6 +5,7 @@ import { api, ApiError, type Sandbox } from "@/lib/api";
 import { sessionId } from "@/lib/session";
 import { TOOL_LABEL } from "@/lib/format";
 import { useMicLevel, useSpeech } from "@/lib/useSpeech";
+import { looksUnfinished } from "@/lib/endpointing";
 import Orb, { type OrbMode } from "./Orb";
 
 type Line = { id: number; who: "you" | "agent"; text: string; tools?: string[] };
@@ -219,7 +220,14 @@ export default function VoicePanel({
               )}
             </div>
           ))}
-          {interim && <div className="bubble bubble-user opacity-60">{interim}</div>}
+          {interim && (
+            <div className="flex flex-col items-end gap-1">
+              <div className="bubble bubble-user opacity-60">{interim}</div>
+              {looksUnfinished(interim) && (
+                <p className="px-2 text-xs text-[var(--text-xdim)]">…te ascult, continuă</p>
+              )}
+            </div>
+          )}
           <div ref={bottom} />
         </div>
 
