@@ -22,6 +22,8 @@ const BRIDGE: Record<string, string> = {
   escalate_to_human: "O clipă.",
 };
 
+const ABBREVIATION = /\b(dr|dna|dl|str|nr|bd|bld|ex|etc|aprox|tel|sec|min|ora)\.$/i;
+
 /** Split off complete sentences from a growing buffer; return [ready, rest]. */
 function takeSentences(buffer: string): [string[], string] {
   const out: string[] = [];
@@ -34,6 +36,8 @@ function takeSentences(buffer: string): [string[], string] {
   while ((m = re.exec(buffer))) {
     const end = m.index + 1;
     const piece = buffer.slice(cut, end).trim();
+    // "cu Dr. Pop" is one sentence; so is "Str. Florilor nr. 12".
+    if (ABBREVIATION.test(piece)) continue;
     if (piece.length >= 12) {
       out.push(piece);
       cut = end;
