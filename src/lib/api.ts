@@ -1,4 +1,4 @@
-/** Typed client for the /playground routes of the Recepta API. */
+/** Typed client for the /playground routes of the Receptio API. */
 
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 

@@ -111,7 +111,7 @@ export default function Demo() {
     <main className="flex min-h-dvh flex-col">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--border)] px-4 py-3 md:px-6">
         <Link href="/" className="font-heading font-semibold text-[var(--brand-light)]">
-          Recepta
+          Receptio
         </Link>
         <span className="text-[var(--text-xdim)]">/</span>
         <span className="font-heading font-semibold">{sandbox.name}</span>
@@ -164,7 +164,7 @@ export default function Demo() {
               <p className="mt-2 text-[var(--text-dim)]">
                 Suficient ca să-ți faci o părere. Hai să vorbim despre recepționerul afacerii tale.
               </p>
-              <a className="btn btn-primary mt-5" href="https://recepta.ro/contact">
+              <a className="btn btn-primary mt-5" href="https://receptio.ro/contact">
                 Scrie-ne
               </a>
             </div>

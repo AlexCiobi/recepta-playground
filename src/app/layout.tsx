@@ -15,7 +15,7 @@ const body = DM_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Recepta — încearcă recepționerul",
+  title: "Receptio — încearcă recepționerul",
   description:
     "Vorbește, scrie sau lasă o recenzie unui recepționer AI pe o afacere ca a ta, și vezi ce ajunge în agendă.",
   robots: { index: false, follow: false },

@@ -6,8 +6,8 @@ export default function Home() {
     <main className="min-h-dvh px-5 py-10 md:px-10 md:py-16">
       <div className="mx-auto max-w-[1040px]">
         <header className="mb-10 md:mb-14">
-          <a href="https://recepta.ro" className="font-heading text-lg font-semibold tracking-tight text-[var(--brand-light)]">
-            Recepta
+          <a href="https://receptio.ro" className="font-heading text-lg font-semibold tracking-tight text-[var(--brand-light)]">
+            Receptio
           </a>
           <h1 className="font-heading mt-6 max-w-[16ch] text-[2.4rem] font-semibold leading-[1.05] tracking-tight md:text-[3.6rem]">
             Încearcă recepționerul pe o afacere ca a ta.
